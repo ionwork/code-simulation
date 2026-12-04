@@ -11,8 +11,8 @@ Je schneller du tippst, desto schneller rennst du: Straße, Gebäude, Himmel kop
 
 ## Musik
 
-Der Track ist nicht im Repo. Lokal: lege ihn als `public/track.mp3` ab (ist in `.gitignore`), er spielt dann automatisch.
-Online: einmal mit „MUSIK LADEN“ wählen, der Browser speichert ihn und spielt ihn bei jedem Besuch.
+Standard ist **SYSTEMSTURM**, ein eigener Track (140 BPM, D-Moll), der in `src/game/track.ts` per Code komponiert und beim Laden gerendert wird.
+Eigene Musik: lokal als `public/track.mp3` ablegen (in `.gitignore`) oder online einmal mit „ANDERE MUSIK“ wählen, der Browser speichert sie.
 
 ## Entwickeln
 

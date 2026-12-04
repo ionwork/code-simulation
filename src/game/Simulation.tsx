@@ -23,6 +23,7 @@ import {
 } from './typing'
 import { createAudio, type GameAudio } from './sfx'
 import { loadTrack, saveTrack } from './trackStore'
+import { renderTrack } from './track'
 
 const GLYPHS = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ012345789Z:."=*+-<>|'
 const glyph = () => GLYPHS[Math.floor(Math.random() * GLYPHS.length)]!
@@ -431,7 +432,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   }, [setPhase])
   const exit = onExit ?? toTitle
 
-  // Your track: the copy next to the game (only on your machine) wins, else the one saved in this browser.
+  // Your track: the copy next to the game (only on your machine) wins, else the one saved in this browser, else SYSTEMSTURM.
   useEffect(() => {
     let alive = true
     void (async () => {
@@ -446,7 +447,13 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         // No local copy: fall through to the saved one.
       }
       const f = await loadTrack()
-      if (f && alive) setTrack({ name: f.name, url: URL.createObjectURL(f) })
+      if (f) {
+        if (alive) setTrack({ name: f.name, url: URL.createObjectURL(f) })
+        return
+      }
+      // Nothing of yours: the game's own track, composed in code.
+      const w = await renderTrack()
+      if (alive) setTrack({ name: 'SYSTEMSTURM', url: URL.createObjectURL(w) })
     })()
     return () => {
       alive = false
@@ -1899,7 +1906,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
               <p>Jeder Abschuss heilt dich, aber jede Welle weniger. Im Finale gar nicht mehr: dort wartet ein Schwarm, dann DER KERN. Nur wer richtig schnell tippt, kommt durch.</p>
             </div>
             <div className="flex flex-col items-center gap-2 text-xs text-[#9dffc0]/80 [animation:fade-in_1s_ease-out_1.2s_both]">
-              <span>{track ? `♪ ${track.name}` : 'Lade deinen Track: Er bleibt in diesem Browser gespeichert und läuft ab dann bei jedem Besuch.'}</span>
+              <span>{track ? `♪ ${track.name}` : '♪ SYSTEMSTURM wird gebaut …'}</span>
               <label className="cursor-pointer rounded border border-[#00ff66]/40 px-3 py-1 tracking-[0.2em] hover:border-[#00ff66] hover:text-[#00ff66]">
                 {track ? 'ANDERE MUSIK' : 'MUSIK LADEN'}
                 <input
