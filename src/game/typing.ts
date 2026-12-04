@@ -62,7 +62,7 @@ export type Arrow = (typeof ARROWS)[number]
 export const droneSeq = (stage: number, rand = Math.random): Arrow[] =>
   Array.from({ length: 3 + Math.min(stage, 4) }, () => ARROWS[Math.floor(rand() * 4)]!)
 /** Time per arrow in ms; it starts again after every correct one. */
-export const droneWindow = (stage: number) => Math.max(550, 1100 - stage * 130)
+export const droneWindow = (stage: number) => Math.max(1000, 1600 - stage * 150)
 
 /**
  * Text for a new agent. Every living agent needs a different first letter, because the first

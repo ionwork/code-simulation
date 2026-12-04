@@ -72,6 +72,9 @@ const ARROW_GLYPH: Record<Arrow, string> = { ArrowUp: '↑', ArrowDown: '↓', A
 const DIVE_LIFT = 900
 const DIVE_IN = 1700
 const DIVE_TURN = 3000
+/** Once the gap shows, this long to type the letter; after that it costs a life, and again every DIVE_REPEAT. */
+const DIVE_GRACE = 3000
+const DIVE_REPEAT = 2500
 const DIVE_OUT = 700
 
 /** A tile of glyphs: giant letters are filled with it, so every letter is made of letters. */
@@ -252,6 +255,8 @@ interface Dive {
   sy: number
   solvedAt: number
   wrongAt: number
+  /** Next time being too slow costs a life. */
+  hurtAt: number
 }
 interface Bullet {
   x0: number
@@ -676,6 +681,11 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         if (!g.bossOn && !g.dive && !final && g.zoneDist >= ZONE_LEN) spawnBoss(bossLines(3 + Math.floor(g.zone / 2)))
         // Final: after the swarm comes the core itself.
         if (final && !g.bossOn && !g.won && g.finalKills >= FINAL_SWARM) spawnBoss(bossLines(6, Math.random, FINAL_TEXTS))
+        // Too slow on the missing letter: the code bites, and again every DIVE_REPEAT until you type it.
+        if (g.dive && !g.dive.solvedAt && now - g.dive.t0 > DIVE_TURN + DIVE_GRACE && now > g.dive.hurtAt) {
+          g.dive.hurtAt = now + DIVE_REPEAT
+          hit(g, now)
+        }
         // The missing letter is typed: fall into it and come out in the next zone.
         if (g.dive && g.dive.solvedAt && now - g.dive.solvedAt > DIVE_OUT) {
           g.dive = null
@@ -1550,6 +1560,18 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
                   g1.fillStyle = '#ffffff'
                   g1.fillRect(px - bw * 0.3 + jx, py + bh * 0.3, bw * 0.6, Math.max(3, s / 30))
                 }
+                // Time left before it costs a life: a bar under the slot, red and blinking once it runs out.
+                const typing = now - d.t0 - DIVE_TURN
+                if (typing > 0) {
+                  const left = clamp01(1 - typing / DIVE_GRACE)
+                  const bh2 = Math.max(8, s / 12)
+                  const bw2 = Math.max(bw * 1.8, 90)
+                  const by = py + bh / 2 + bh2 * 1.5
+                  g1.fillStyle = 'rgba(0,0,0,.7)'
+                  g1.fillRect(px - bw2 / 2 - 2, by - 2, bw2 + 4, bh2 + 4)
+                  g1.fillStyle = left > 0.3 ? '#dcffe8' : left > 0 || Math.floor(now / 150) % 2 ? '#ff3355' : 'rgba(255,51,85,.3)'
+                  g1.fillRect(px - bw2 / 2, by, left > 0 ? bw2 * left : bw2, bh2)
+                }
               },
             })
           }
@@ -1848,6 +1870,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         sx: fromBuilding ? window.innerWidth * (Math.random() < 0.5 ? 0.12 : 0.88) : a.sx,
         sy: fromBuilding ? window.innerHeight * 0.3 : a.sy,
         solvedAt: 0,
+        hurtAt: 0,
         wrongAt: 0,
       }
       say(fromBuilding ? 'EIN BUCHSTABE LÖST SICH AUS DER WAND' : 'WÄCHTER GELÖSCHT')
@@ -1971,7 +1994,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             <div className="max-w-lg space-y-2 rounded bg-black/70 p-4 text-xs leading-relaxed text-[#9dffc0] [animation:fade-in_1s_ease-out_.8s_both] sm:text-sm">
               <p>Du rennst durch die Stadt aus Code. Agenten tauchen aus der Schrift auf und kommen auf dich zu.</p>
               <p>Tippe das Wort über einem Agenten, um ihn abzuschießen. Der erste Buchstabe wählt das Ziel, Backspace löst es wieder.</p>
-              <p>Je schneller du tippst, desto schneller rennst du: durch Gebäude, durch Zimmer, hoch in den Himmel, wo alles Kopf steht. Am Ende jeder Zone wartet ein Wächter, danach fällst du in einen Buchstaben und musst den fehlenden tippen.</p>
+              <p>Je schneller du tippst, desto schneller rennst du: durch Gebäude, durch Zimmer, hoch in den Himmel, wo alles Kopf steht. Am Ende jeder Zone wartet ein Wächter, danach fällst du in einen Buchstaben und musst den fehlenden schnell tippen, sonst kostet es Leben.</p>
               <p>Drohnen wollen Pfeiltasten: die gezeigten Pfeile schnell drücken. Bist du zu langsam, schießen alle zurück. Mit 25 % Glück kommt die Zeitlupe: LEERTASTE hämmern.</p>
               <p>Jeder Abschuss heilt dich, aber jede Welle weniger. Im Finale gar nicht mehr: dort wartet ein Schwarm, dann DER KERN. Nur wer richtig schnell tippt, kommt durch.</p>
             </div>
