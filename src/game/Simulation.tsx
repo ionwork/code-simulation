@@ -384,6 +384,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   const rainRef = useRef<HTMLCanvasElement>(null)
   const shakeRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
+  const hudRef = useRef<HTMLDivElement>(null)
   const composing = useRef('')
   const input = useRef<HTMLInputElement>(null)
   const game = useRef<Game>(newGame())
@@ -1299,7 +1300,10 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
           g1.textBaseline = 'middle'
           const gap = size * 1.25
           const x0 = clamp(drn.sx - ((drn.seq.length - 1) * gap) / 2, size, W - size - (drn.seq.length - 1) * gap)
-          const y0 = clamp(drn.sy - drn.sr * 2.4 - size, size + 60, H - 140)
+          // Never over the HUD top left (on phones it spans the width): the row starts below it.
+          const hudBox = hudRef.current?.getBoundingClientRect()
+          const top = hudBox ? hudBox.bottom - (frameRef.current?.getBoundingClientRect().top ?? 0) : 60
+          const y0 = clamp(drn.sy - drn.sr * 2.4 - size, top + size * 0.6 + 8, H - 140)
           drn.seq.forEach((k, i) => {
             const x = x0 + i * gap
             const cur = i === drn.idx
@@ -1990,7 +1994,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
 
         {(phase === 'play' || phase === 'dying') && (
           <>
-            <div className="num pointer-events-none absolute left-0 top-0 z-10 flex flex-col gap-2 p-4 pt-16 text-xs tracking-[0.2em] sm:pt-4 sm:text-sm">
+            <div ref={hudRef} className="num pointer-events-none absolute left-0 top-0 z-10 flex flex-col gap-2 p-4 pt-16 text-xs tracking-[0.2em] sm:pt-4 sm:text-sm">
               <span>
                 WELLE {hud.zone + 1}/{FINAL_STAGE + 1} · {ZONES[hud.zone]!.name}
               </span>
