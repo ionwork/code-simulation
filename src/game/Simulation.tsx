@@ -24,6 +24,7 @@ import {
 import { createAudio, type GameAudio } from './sfx'
 import { loadTrack, saveTrack } from './trackStore'
 import { renderTrack } from './track'
+import { createYouTubeTrack, OFFICIAL, type YouTubeTrack } from './youtube'
 
 const GLYPHS = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ012345789Z:."=*+-<>|'
 const glyph = () => GLYPHS[Math.floor(Math.random() * GLYPHS.length)]!
@@ -406,6 +407,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   const [final, setFinal] = useState({ kills: 0, wave: 0, wpm: 0, acc: 100, secs: 0, best: 0, dist: 0, bosses: 0, drones: 0, score: 0 })
   const audio = useRef<GameAudio | null>(null)
   const trackRef = useRef(track)
+  const ytRef = useRef<YouTubeTrack | null>(null)
   trackRef.current = track
 
   const setPhase = useCallback((p: Phase) => {
@@ -420,8 +422,9 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
     const a = audio.current
     a.resume()
     const t = trackRef.current
-    if (t && a.trackUrl() !== t.url) a.setTrack(t.url)
-    else a.play()
+    if (t?.url === 'youtube' && ytRef.current) a.setYouTube(ytRef.current)
+    else if (t && a.trackUrl() !== t.url) a.setTrack(t.url)
+    a.play()
   }, [])
 
   const toTitle = useCallback(() => {
@@ -432,7 +435,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   }, [setPhase])
   const exit = onExit ?? toTitle
 
-  // Your track: the copy next to the game (only on your machine) wins, else the one saved in this browser, else SYSTEMSTURM.
+  // Your track: the copy next to the game (only on your machine) wins, else the one saved in this browser, else the official one via YouTube.
   useEffect(() => {
     let alive = true
     void (async () => {
@@ -451,12 +454,19 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         if (alive) setTrack({ name: f.name, url: URL.createObjectURL(f) })
         return
       }
-      // Nothing of yours: the game's own track, composed in code.
-      const w = await renderTrack()
-      if (alive) setTrack({ name: 'SYSTEMSTURM', url: URL.createObjectURL(w) })
+      // Nothing of yours: the official track via YouTube; if YouTube is blocked, the game's own track composed in code.
+      if (!alive) return
+      ytRef.current = createYouTubeTrack(OFFICIAL.id, () => {
+        ytRef.current?.destroy()
+        ytRef.current = null
+        void renderTrack().then((w) => alive && setTrack({ name: 'SYSTEMSTURM', url: URL.createObjectURL(w) }))
+      })
+      setTrack({ name: OFFICIAL.name, url: 'youtube' })
     })()
     return () => {
       alive = false
+      ytRef.current?.destroy()
+      ytRef.current = null
     }
   }, [])
   useEffect(() => {
@@ -1906,7 +1916,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
               <p>Jeder Abschuss heilt dich, aber jede Welle weniger. Im Finale gar nicht mehr: dort wartet ein Schwarm, dann DER KERN. Nur wer richtig schnell tippt, kommt durch.</p>
             </div>
             <div className="flex flex-col items-center gap-2 text-xs text-[#9dffc0]/80 [animation:fade-in_1s_ease-out_1.2s_both]">
-              <span>{track ? `♪ ${track.name}` : '♪ SYSTEMSTURM wird gebaut …'}</span>
+              <span>{track ? `♪ ${track.name}` : '♪ Track lädt …'}</span>
               <label className="cursor-pointer rounded border border-[#00ff66]/40 px-3 py-1 tracking-[0.2em] hover:border-[#00ff66] hover:text-[#00ff66]">
                 {track ? 'ANDERE MUSIK' : 'MUSIK LADEN'}
                 <input
@@ -1916,6 +1926,8 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
                   onChange={(e) => {
                     const f = e.target.files?.[0]
                     if (!f) return
+                    ytRef.current?.destroy()
+                    ytRef.current = null
                     setTrack({ name: f.name, url: URL.createObjectURL(f) })
                     void saveTrack(f)
                   }}

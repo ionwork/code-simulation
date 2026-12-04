@@ -2,6 +2,8 @@
  * Sound for the simulation. Effects are synthesised with Web Audio, so no sound files ship.
  * The music is your own track: it runs through a bus that can stutter, skip and choke when you get hit.
  */
+import type { YouTubeTrack } from './youtube'
+
 export type GameAudio = ReturnType<typeof createAudio>
 
 export function createAudio() {
@@ -81,12 +83,15 @@ export function createAudio() {
   let url = ''
   let lagUntil = 0
   let droneHum: { stop: () => void } | null = null
+  let yt: YouTubeTrack | null = null
 
   return {
     ctx,
     resume: () => void ctx.resume(),
     /** Your track. Starts muted and fades in through update(). */
     setTrack(next: string) {
+      yt?.destroy()
+      yt = null
       url = next
       if (el) {
         el.pause()
@@ -100,8 +105,14 @@ export function createAudio() {
       }
       void el.play().catch(() => {})
     },
+    /** The official track via YouTube instead of a file. */
+    setYouTube(next: YouTubeTrack) {
+      yt = next
+      el?.pause()
+    },
     play() {
       void ctx.resume()
+      yt?.play()
       if (el?.paused) void el.play().catch(() => {})
     },
     trackUrl: () => url,
@@ -110,6 +121,7 @@ export function createAudio() {
       const t = ctx.currentTime
       musicGain.gain.setTargetAtTime(gain, t, 0.4)
       filter.frequency.setTargetAtTime(cutoff, t, 0.2)
+      yt?.update(gain, rate)
       if (el) el.playbackRate = performance.now() < lagUntil ? 0.62 + Math.random() * 0.2 : rate
     },
     /** A hit makes the track skip back like a scratched disc, echo-stutter and choke. */
@@ -123,6 +135,7 @@ export function createAudio() {
       wet.gain.setTargetAtTime(0, t + 0.25, 0.18)
       feedback.gain.setTargetAtTime(0, t + 0.25, 0.18)
       filter.frequency.setValueAtTime(700, t)
+      yt?.hit(hard)
       if (!el) return
       const jumps = hard ? 6 : 3
       for (let i = 0; i < jumps; i++)
