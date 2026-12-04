@@ -1292,7 +1292,8 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
           g1.beginPath()
           g1.arc(drn.sx, drn.sy, drn.sr * 2.4, -Math.PI / 2, -Math.PI / 2 + left * Math.PI * 2)
           g1.stroke()
-          const size = Math.max(34, Math.min(64, W / 14))
+          // Up to 7 arrows: they shrink until the whole row fits the screen, phones included.
+          const size = Math.max(26, Math.min(64, W / 14, (W - 32) / (drn.seq.length * 1.25)))
           g1.font = `900 ${size}px ${MONO}`
           g1.textAlign = 'center'
           g1.textBaseline = 'middle'

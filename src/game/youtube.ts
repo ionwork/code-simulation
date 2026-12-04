@@ -1,7 +1,8 @@
 /**
  * The official track through YouTube's embedded player: YouTube licenses the music, nothing is hosted here.
  * The player is invisible and lets clicks through, so typing keeps focus. Where the browser refuses to start it
- * without a tap inside the player (iOS), it shows up for that one tap and hides again once the track runs.
+ * without a tap inside the player (iOS), it shows up for that one tap, only before the track has ever run, and hides
+ * for good once it runs. Hits seek (the player buffers for a moment); that never brings it back.
  * Hits make it skip back, choke and slow down. The echo stutter of the own-file bus is not possible here (the audio stays inside YouTube).
  */
 type YTPlayer = {
@@ -39,6 +40,8 @@ export function createYouTubeTrack(id: string, onFail: () => void) {
   let player: YTPlayer | null = null
   let ready = false
   let want = false
+  let state = -1
+  let ran = false
   let vol = -1
   let rate = -1
   let lagUntil = 0
@@ -56,7 +59,13 @@ export function createYouTubeTrack(id: string, onFail: () => void) {
           if (want) player!.playVideo()
         },
         onError: onFail,
-        onStateChange: (e: { data: number }) => e.data === 1 && show(false),
+        onStateChange: (e: { data: number }) => {
+          state = e.data
+          if (state === 1) {
+            ran = true
+            show(false)
+          }
+        },
       },
     })
   }
@@ -78,9 +87,10 @@ export function createYouTubeTrack(id: string, onFail: () => void) {
   return {
     play() {
       want = true
-      if (!ready) return
+      // Called on every key: only when it is really stopped (not playing, not buffering after a hit).
+      if (!ready || state === 1 || state === 3) return
       player!.playVideo()
-      setTimeout(() => ready && player!.getPlayerState() !== 1 && show(true), 1500)
+      if (!ran) setTimeout(() => !ran && show(true), 1500)
     },
     restart() {
       if (ready) player!.seekTo(0, true)

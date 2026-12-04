@@ -58,9 +58,11 @@ export function pickShort(takenFirst: ReadonlySet<string>, rand = Math.random) {
 /** Drone quicktime: arrows to press, more of them and less time per arrow in later stages. */
 export const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] as const
 export type Arrow = (typeof ARROWS)[number]
+/** Arrows a drone wants: 3 in the first wave, one more every wave, 7 in the finale. */
 export const droneSeq = (stage: number, rand = Math.random): Arrow[] =>
-  Array.from({ length: stage < 2 ? 1 : stage < 4 ? 2 : 3 }, () => ARROWS[Math.floor(rand() * 4)]!)
-export const droneWindow = (stage: number) => Math.max(650, 1500 - stage * 200)
+  Array.from({ length: 3 + Math.min(stage, 4) }, () => ARROWS[Math.floor(rand() * 4)]!)
+/** Time per arrow in ms; it starts again after every correct one. */
+export const droneWindow = (stage: number) => Math.max(550, 1100 - stage * 130)
 
 /**
  * Text for a new agent. Every living agent needs a different first letter, because the first

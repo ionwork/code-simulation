@@ -67,8 +67,8 @@ describe('Code-Simulation (Agenten-Shooter)', () => {
   })
 
   it('Drohne: mehr Pfeile und weniger Zeit in späteren Wellen', () => {
-    expect(droneSeq(0)).toHaveLength(1)
-    expect(droneSeq(4)).toHaveLength(3)
+    expect(droneSeq(0)).toHaveLength(3)
+    expect(droneSeq(4)).toHaveLength(7)
     for (const a of droneSeq(4)) expect(ARROWS).toContain(a)
     expect(droneWindow(4)).toBeLessThan(droneWindow(0))
   })
