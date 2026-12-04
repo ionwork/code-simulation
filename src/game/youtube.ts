@@ -1,10 +1,12 @@
 /**
  * The official track through YouTube's embedded player: YouTube licenses the music, nothing is hosted here.
- * The player stays visible (small, bottom right), as YouTube's terms require; clicks pass through it so typing keeps focus.
+ * The player is invisible and lets clicks through, so typing keeps focus. Where the browser refuses to start it
+ * without a tap inside the player (iOS), it shows up for that one tap and hides again once the track runs.
  * Hits make it skip back, choke and slow down. The echo stutter of the own-file bus is not possible here (the audio stays inside YouTube).
  */
 type YTPlayer = {
   playVideo(): void
+  getPlayerState(): number
   setVolume(v: number): void
   setPlaybackRate(r: number): void
   getCurrentTime(): number
@@ -25,7 +27,11 @@ export type YouTubeTrack = ReturnType<typeof createYouTubeTrack>
 export function createYouTubeTrack(id: string, onFail: () => void) {
   const box = document.createElement('div')
   box.style.cssText =
-    'position:fixed;right:12px;bottom:12px;width:192px;height:108px;z-index:100;pointer-events:none;opacity:.75;border:1px solid rgba(0,255,102,.45)'
+    'position:fixed;left:50%;bottom:16px;width:192px;height:108px;margin-left:-96px;z-index:100;pointer-events:none;opacity:0;border:1px solid #00ff66'
+  const show = (on: boolean) => {
+    box.style.opacity = on ? '1' : '0'
+    box.style.pointerEvents = on ? 'auto' : 'none'
+  }
   const slot = document.createElement('div')
   box.append(slot)
   document.body.append(box)
@@ -50,6 +56,7 @@ export function createYouTubeTrack(id: string, onFail: () => void) {
           if (want) player!.playVideo()
         },
         onError: onFail,
+        onStateChange: (e: { data: number }) => e.data === 1 && show(false),
       },
     })
   }
@@ -71,7 +78,12 @@ export function createYouTubeTrack(id: string, onFail: () => void) {
   return {
     play() {
       want = true
-      if (ready) player!.playVideo()
+      if (!ready) return
+      player!.playVideo()
+      setTimeout(() => ready && player!.getPlayerState() !== 1 && show(true), 1500)
+    },
+    restart() {
+      if (ready) player!.seekTo(0, true)
     },
     /** Per frame; only changed values reach the player. YouTube knows only steps of 0.25 for the speed. */
     update(gain: number, r: number) {

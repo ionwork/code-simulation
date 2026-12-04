@@ -41,6 +41,8 @@ const hash = (n: number) => {
 const GREEN = '#00ff66'
 const MONO = '"Courier New", Courier, ui-monospace, monospace'
 const KANA = '"MS Gothic", "Hiragino Kaku Gothic Pro", monospace'
+/** Phones and tablets: lower canvas resolution, arrow buttons on screen. */
+const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
 // World
 const FAR = 70
@@ -381,6 +383,8 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   const cityRef = useRef<HTMLCanvasElement>(null)
   const rainRef = useRef<HTMLCanvasElement>(null)
   const shakeRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
+  const composing = useRef('')
   const input = useRef<HTMLInputElement>(null)
   const game = useRef<Game>(newGame())
   const phaseRef = useRef<Phase>('title')
@@ -512,6 +516,24 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   }, [exit, wake])
   useEffect(() => () => void audio.current?.ctx.close(), [])
 
+  // Phones: the on-screen keyboard covers the bottom, so the game shrinks to the part you can still see.
+  useEffect(() => {
+    const vv = window.visualViewport
+    const el = frameRef.current
+    if (!vv || !el) return
+    const fit = () => {
+      el.style.top = `${vv.offsetTop}px`
+      el.style.height = `${vv.height}px`
+    }
+    fit()
+    vv.addEventListener('resize', fit)
+    vv.addEventListener('scroll', fit)
+    return () => {
+      vv.removeEventListener('resize', fit)
+      vv.removeEventListener('scroll', fit)
+    }
+  }, [])
+
   // ------------------------------------------------------------------------------------------
   // Main loop: world, agents, bullets, corruption.
   // ------------------------------------------------------------------------------------------
@@ -537,9 +559,9 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
     let dpr = 1
     let cols: { acc: number; y: number; v: number; prev: string }[] = []
     const resize = () => {
-      dpr = Math.min(1.5, window.devicePixelRatio || 1)
-      W = window.innerWidth
-      H = window.innerHeight
+      dpr = Math.min(TOUCH ? 1.25 : 1.5, window.devicePixelRatio || 1)
+      W = window.visualViewport?.width ?? window.innerWidth
+      H = window.visualViewport?.height ?? window.innerHeight
       for (const c of [city, rain]) {
         c.width = Math.round(W * dpr)
         c.height = Math.round(H * dpr)
@@ -550,6 +572,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
     }
     resize()
     window.addEventListener('resize', resize)
+    window.visualViewport?.addEventListener('resize', resize)
 
     const cam = { ground: 1.3, roll: 0, walls: 0 }
     let travel = 0
@@ -557,6 +580,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
     let prev = performance.now()
     let hudAt = 0
     let raf = 0
+    let lastFilter = ''
 
     const hit = (g: Game, now: number) => {
       g.hp -= 1
@@ -583,14 +607,12 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       prev = now
       const g = game.current
       const phase = phaseRef.current
-      // Lag: the simulation hangs on hits, and the more broken it is, the more often at random.
-      if (phase === 'play' && now < g.freezeUntil) {
-        raf = requestAnimationFrame(frame)
-        return
-      }
-      if (phase === 'play' && Math.random() < g.corruption * 0.035) g.freezeUntil = now + rand(40, 70 + g.corruption * 160)
+      // Lag: hits stop the world for a moment (hitstop), and the more broken it is, the more often at random.
+      // Only the world stops: the screen keeps drawing, so the glitches never stutter.
+      const frozen = phase === 'play' && now < g.freezeUntil
+      if (phase === 'play' && !frozen && Math.random() < g.corruption * 0.02) g.freezeUntil = now + rand(40, 60 + g.corruption * 120)
       const playing = phase === 'play'
-      const slow = g.dodge ? 0.18 : 1
+      const slow = frozen ? 0 : g.dodge ? 0.18 : 1
       const dt = realDt * slow
       const targetCorr = phase === 'title' || phase === 'win' ? 0 : phase === 'dying' || phase === 'end' ? 1 : clamp01(1 - g.hp / MAX_HP)
       g.corruption += (targetCorr - g.corruption) * Math.min(1, realDt * 3)
@@ -1585,7 +1607,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       g2.textAlign = 'center'
       g2.globalAlpha = phase === 'play' ? 0.3 : 0.9
       cols.forEach((c, i) => {
-        c.acc += c.v * (1 + level + speedK) * realDt * slow
+        c.acc += c.v * (1 + level + speedK) * realDt * (g.dodge ? 0.18 : 1)
         if (level > 0.3 && Math.random() < level * 0.01) c.y += Math.floor(rand(-8, 8))
         while (c.acc >= 1) {
           c.acc -= 1
@@ -1607,8 +1629,12 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       if (root) {
         const s = corr * 10 + g.hitFlash * 18 + storm * 14 + punch * 10
         root.style.transform = s > 0.5 ? `translate(${(Math.random() - 0.5) * s}px, ${(Math.random() - 0.5) * s}px)` : ''
-        root.style.filter =
-          corr > 0.01 || storm ? `hue-rotate(${-Math.min(1, corr) * 130}deg) saturate(${1 + corr * 0.8}) contrast(${1 + corr * 0.35 + storm * 0.3})` : ''
+        // Rounded, so the full-screen filter is only rebuilt when it visibly changes, not every frame.
+        const f =
+          corr > 0.01 || storm
+            ? `hue-rotate(${Math.round(-Math.min(1, corr) * 26) * 5}deg) saturate(${(1 + corr * 0.8).toFixed(1)}) contrast(${(1 + corr * 0.35 + storm * 0.3).toFixed(1)})`
+            : ''
+        if (f !== lastFilter) root.style.filter = lastFilter = f
       }
 
       // ---- Your track: louder over time, muffled with corruption, tape-stop when you die ----
@@ -1654,6 +1680,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('resize', resize)
+      window.visualViewport?.removeEventListener('resize', resize)
     }
   }, [say, setPhase, record])
 
@@ -1855,6 +1882,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
 
   const begin = () => {
     wake()
+    audio.current?.restart()
     game.current = newGame()
     setBanner(null)
     setPhase('play')
@@ -1865,7 +1893,11 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   const refocus = useCallback(() => input.current?.focus(), [])
 
   return createPortal(
-    <div className="fixed inset-0 z-[95] select-none overflow-hidden bg-black text-[#00ff66]" onClick={refocus} style={{ fontFamily: MONO }}>
+    <div
+      ref={frameRef}
+      className="fixed inset-x-0 top-0 z-[95] h-dvh touch-manipulation select-none overflow-hidden bg-black text-[#00ff66]"
+      onClick={refocus}
+      style={{ fontFamily: MONO }}>
       <div ref={shakeRef} className="absolute inset-0">
         <canvas ref={cityRef} className="absolute inset-0 h-full w-full" />
         <canvas ref={rainRef} className="absolute inset-0 h-full w-full mix-blend-screen" />
@@ -1889,9 +1921,20 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             }
           }}
           onInput={(e) => {
-            const v = e.currentTarget.value
+            // Android keyboards build words while you type (composition): only count what is new, clear when the word is done.
+            const el = e.currentTarget
+            const v = el.value
+            const prev = composing.current
+            if (v.startsWith(prev)) for (const ch of v.slice(prev.length)) type(ch)
+            if ((e.nativeEvent as InputEvent).isComposing) composing.current = v
+            else {
+              el.value = ''
+              composing.current = ''
+            }
+          }}
+          onCompositionEnd={(e) => {
             e.currentTarget.value = ''
-            for (const ch of v) type(ch)
+            composing.current = ''
           }}
           onBlur={() => phaseRef.current === 'play' && setTimeout(refocus, 0)}
         />
@@ -1904,11 +1947,11 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         </button>
 
         {phase === 'title' && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-7 px-6 text-center">
+          <div className="absolute inset-0 z-10 flex flex-col items-center gap-5 overflow-y-auto px-5 py-14 text-center [justify-content:safe_center] sm:gap-7">
             <h1 className="text-4xl font-bold tracking-[0.25em] [animation:mx-banner-in_1.2s_ease-out_both] [text-shadow:0_0_18px_#00ff66,0_0_40px_rgba(0,255,102,.5)] sm:text-7xl">
               SIMULATION
             </h1>
-            <div className="max-w-lg space-y-2 rounded bg-black/70 p-4 text-sm leading-relaxed text-[#9dffc0] [animation:fade-in_1s_ease-out_.8s_both]">
+            <div className="max-w-lg space-y-2 rounded bg-black/70 p-4 text-xs leading-relaxed text-[#9dffc0] [animation:fade-in_1s_ease-out_.8s_both] sm:text-sm">
               <p>Du rennst durch die Stadt aus Code. Agenten tauchen aus der Schrift auf und kommen auf dich zu.</p>
               <p>Tippe das Wort über einem Agenten, um ihn abzuschießen. Der erste Buchstabe wählt das Ziel, Backspace löst es wieder.</p>
               <p>Je schneller du tippst, desto schneller rennst du: durch Gebäude, durch Zimmer, hoch in den Himmel, wo alles Kopf steht. Am Ende jeder Zone wartet ein Wächter, danach fällst du in einen Buchstaben und musst den fehlenden tippen.</p>
@@ -1969,19 +2012,19 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             </div>
             <div className="num pointer-events-none absolute bottom-0 left-0 z-10 flex flex-wrap gap-x-6 gap-y-1 p-4 text-xs tracking-[0.2em] sm:text-sm">
               <span>
-                <span className="text-2xl font-bold text-white [text-shadow:0_0_12px_#00ff66] sm:text-3xl">{hud.kills}</span> AGENTEN
+                <span className="text-xl font-bold text-white [text-shadow:0_0_12px_#00ff66] sm:text-3xl">{hud.kills}</span> AGENTEN
               </span>
               <span>
-                <span className="text-2xl font-bold text-white sm:text-3xl">{String(hud.wpm).padStart(3, '0')}</span> WPM
+                <span className="text-xl font-bold text-white sm:text-3xl">{String(hud.wpm).padStart(3, '0')}</span> WPM
               </span>
               <span>
-                <span className="text-2xl font-bold text-white sm:text-3xl">{hud.speed}</span> KM/H
+                <span className="text-xl font-bold text-white sm:text-3xl">{hud.speed}</span> KM/H
               </span>
               <span>
-                <span className="text-2xl font-bold text-white sm:text-3xl">{hud.combo}</span> COMBO
+                <span className="text-xl font-bold text-white sm:text-3xl">{hud.combo}</span> COMBO
               </span>
               <span>
-                <span className="text-2xl font-bold text-white [text-shadow:0_0_12px_#00ff66] sm:text-3xl">{hud.score}</span> PUNKTE
+                <span className="text-xl font-bold text-white [text-shadow:0_0_12px_#00ff66] sm:text-3xl">{hud.score}</span> PUNKTE
               </span>
             </div>
           </>
@@ -1989,12 +2032,14 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
 
         {hud.drone && phase === 'play' && (
           // Touch screens have no arrow keys: buttons while a drone waits.
-          <div className="absolute bottom-24 right-4 z-20 grid grid-cols-3 gap-1.5 sm:hidden">
+          <div className="absolute bottom-24 right-4 z-20 hidden grid-cols-3 gap-1.5 [@media(pointer:coarse)]:grid">
             {(['', 'ArrowUp', '', 'ArrowLeft', 'ArrowDown', 'ArrowRight'] as const).map((k, i) =>
               k ? (
                 <button
                   key={k}
                   type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
                     e.preventDefault()
                     arrowRef.current(k)
@@ -2012,7 +2057,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         {banner && phase === 'play' && (
           <div
             key={banner.n}
-            className="pointer-events-none absolute inset-x-0 top-[14%] z-10 px-4 text-center text-2xl font-bold text-white [animation:mx-banner_1400ms_ease-out_both] [text-shadow:0_0_20px_#00ff66,0_0_50px_#00ff66] sm:text-5xl">
+            className="pointer-events-none absolute inset-x-0 top-[14%] z-10 px-4 text-center text-xl font-bold text-white [animation:mx-banner_1400ms_ease-out_both] [text-shadow:0_0_20px_#00ff66,0_0_50px_#00ff66] sm:text-5xl">
             {banner.text}
           </div>
         )}

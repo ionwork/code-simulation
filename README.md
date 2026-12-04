@@ -11,7 +11,7 @@ Je schneller du tippst, desto schneller rennst du: Straße, Gebäude, Himmel kop
 
 ## Musik
 
-Standard ist der offizielle Track „Mona Lisa Overdrive“ von Juno Reactor über den eingebetteten YouTube-Player (unten rechts, `src/game/youtube.ts`). Es wird keine Musikdatei gehostet. Treffer lassen ihn zurückspringen, leiser und langsamer werden.
+Standard ist der offizielle Track „Mona Lisa Overdrive“ von Juno Reactor über den unsichtbar eingebetteten YouTube-Player (`src/game/youtube.ts`). Es wird keine Musikdatei gehostet. Treffer lassen ihn zurückspringen, leiser und langsamer werden.
 Ist YouTube blockiert, läuft **SYSTEMSTURM**, ein per Code komponierter Track (`src/game/track.ts`).
 Eigene Musik: lokal als `public/track.mp3` ablegen (in `.gitignore`) oder online einmal mit „ANDERE MUSIK“ wählen, der Browser speichert sie.
 

@@ -116,6 +116,11 @@ export function createAudio() {
       if (el?.paused) void el.play().catch(() => {})
     },
     trackUrl: () => url,
+    /** Back to the start of the track, for a new try. */
+    restart() {
+      if (el) el.currentTime = 0
+      yt?.restart()
+    },
     /** Called every frame. rate is the playback speed the game wants right now. */
     update(gain: number, cutoff: number, rate: number) {
       const t = ctx.currentTime
