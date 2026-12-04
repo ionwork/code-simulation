@@ -541,7 +541,8 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   useEffect(() => {
     const city = cityRef.current
     const rain = rainRef.current
-    const g1 = city?.getContext('2d')
+    // Opaque: the city always covers the whole screen, so the browser never blends it with what is below.
+    const g1 = city?.getContext('2d', { alpha: false })
     const g2 = rain?.getContext('2d')
     if (!city || !rain || !g1 || !g2) return
 
@@ -551,6 +552,15 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
     const clouds = Array.from({ length: 140 }, () => ({ x: rand(-26, 26), y: rand(-4, 10), z: rand(1, FAR), ch: glyph() }))
     const streaks = Array.from({ length: 160 }, () => ({ a: Math.random() * Math.PI * 2, r: Math.random(), v: 0.4 + Math.random() }))
     const field = Array.from({ length: 170 }, () => ({ x: rand(-16, 22), y: rand(-7, 7), z: rand(-8, 14), ch: glyph() }))
+    // Copy of the city for effects that redraw it onto itself. Drawing a canvas onto itself makes the browser
+    // copy the whole screen for every single call; copying once into here and drawing from the copy costs one.
+    const snap = document.createElement('canvas')
+    const sg = snap.getContext('2d')!
+    const snapshot = () => {
+      sg.globalCompositeOperation = 'copy'
+      sg.drawImage(city, 0, 0)
+      return snap
+    }
     let tile = makeTile()
     let pattern = g1.createPattern(tile, 'repeat')!
     let tileAt = 0
@@ -563,7 +573,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       dpr = Math.min(TOUCH ? 1.25 : 1.5, window.devicePixelRatio || 1)
       W = window.visualViewport?.width ?? window.innerWidth
       H = window.visualViewport?.height ?? window.innerHeight
-      for (const c of [city, rain]) {
+      for (const c of [city, rain, snap]) {
         c.width = Math.round(W * dpr)
         c.height = Math.round(H * dpr)
       }
@@ -860,13 +870,13 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         g1.lineTo(W + span, sy(ground, z))
         g1.stroke()
       }
+      g1.strokeStyle = 'rgba(0,255,102,.07)'
+      g1.beginPath()
       for (let x = -12; x <= 12; x += 2) {
-        g1.strokeStyle = 'rgba(0,255,102,.07)'
-        g1.beginPath()
         g1.moveTo(sx(x, 0.6), sy(ground, 0.6))
         g1.lineTo(sx(x, FAR), sy(ground, FAR))
-        g1.stroke()
       }
+      g1.stroke()
 
       // Glyph clouds: you fly through them in the sky.
       if (flying > 0.02) {
@@ -1193,8 +1203,9 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       if (split > 1.5 && phase !== 'title') {
         g1.globalCompositeOperation = 'lighter'
         g1.globalAlpha = 0.12
-        g1.drawImage(city, split, 0, W, H)
-        g1.drawImage(city, -split, 0, W, H)
+        const copy = snapshot()
+        g1.drawImage(copy, split, 0, W, H)
+        g1.drawImage(copy, -split, 0, W, H)
         g1.globalCompositeOperation = 'source-over'
         g1.globalAlpha = 1
       }
@@ -1576,14 +1587,15 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       const level = Math.max(corr * 0.85, glitchy, storm)
       if (level > 0.05 && Math.random() < 0.1 + level * 0.8) {
         const strips = 2 + Math.floor(level * 18)
+        const copy = snapshot()
         for (let i = 0; i < strips; i++) {
           const y = Math.random() * H
           const h = 3 + Math.random() * (20 + level * 60)
-          g1.drawImage(city, 0, y * dpr, W * dpr, h * dpr, (Math.random() - 0.5) * (30 + level * 160), y, W, h)
+          g1.drawImage(copy, 0, y * dpr, W * dpr, h * dpr, (Math.random() - 0.5) * (30 + level * 160), y, W, h)
         }
         g1.globalAlpha = 0.25 * Math.min(1, level)
         g1.globalCompositeOperation = 'lighter'
-        g1.drawImage(city, (4 + level * 14) * (Math.random() < 0.5 ? -1 : 1), 0, W, H)
+        g1.drawImage(copy, (4 + level * 14) * (Math.random() < 0.5 ? -1 : 1), 0, W, H)
         g1.globalCompositeOperation = 'source-over'
         g1.globalAlpha = 1
         for (let i = 0; i < Math.floor(level * 12); i++) {
