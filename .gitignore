@@ -1,0 +1,5 @@
+node_modules
+dist
+*.tsbuildinfo
+# Your own music stays on your machine: copyrighted tracks never go into the public repo.
+public/track.mp3
