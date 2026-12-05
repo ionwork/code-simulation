@@ -1,13 +1,19 @@
 # SIMULATION
 
-Ein Tipp-Shooter in einer Stadt aus Code. Agenten kommen auf dich zu, du tippst ihre Wörter, um sie abzuschießen.
-Je schneller du tippst, desto schneller rennst du: Straße, Gebäude, Himmel kopfüber, die Wand, und am Ende die Quelle.
+**Jetzt spielen:** https://ionwork.github.io/code-simulation/
 
-- Wächter am Ende jeder Zone, danach ein Buchstaben-Tauchgang: tippe den fehlenden Buchstaben.
+Ein Typeracer-ähnliches Tipp-Game, mit dem ich an meinen Tipp-Skills feile: je schneller und sauberer du tippst, desto weiter kommst du.
+Weil ich Matrix feiere, habe ich mir dafür mein eigenes Game gebaut: grüner Code-Regen, eine Stadt aus Schriftzeichen und Agenten, die auf dich zukommen.
+
+Du tippst die Wörter über den Agenten, um sie abzuschießen. Dein Tipp-Tempo treibt den Lauf an: Straße, Gebäude, Himmel kopfüber, die Wand, und am Ende die Quelle.
+
+- Wächter am Ende jeder Zone, danach ein Buchstaben-Tauchgang: tippe den fehlenden Buchstaben, bevor die Zeit abläuft.
 - Drohnen: Pfeiltasten-Quicktime.
 - 25 % Glück bei Treffern: Zeitlupe, Leertaste hämmern.
 - Regeneration pro Abschuss, von Welle zu Welle weniger, im Finale keine.
 - Finale: Schwarm aus kurzen Wörtern, dann DER KERN.
+- Am Ende: WPM, Genauigkeit und beste Combo, damit du deinen Fortschritt siehst.
+- Läuft im Browser auf PC, Tablet und Handy.
 
 ## Musik
 
