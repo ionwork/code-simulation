@@ -97,6 +97,49 @@ function makeTile() {
 }
 const SKY = 2
 
+/**
+ * Glyphs drawn once into a sheet: drawImage of a ready glyph costs a fraction of fillText, which looks up the font and
+ * shapes the text on every call. One sheet per colour and size step (in device pixels), so a glyph is never scaled up
+ * and at most halved: it looks the same as fillText. Glyphs bigger than the largest step still use fillText.
+ */
+const SHEET_CHARS = [...new Set(GLYPHS)]
+const SHEET_STEPS = [28, 56, 112]
+const sheets = new Map<string, { c: HTMLCanvasElement; px: number; cell: number }>()
+function sheet(color: string, px: number) {
+  const key = `${color}|${px}`
+  let s = sheets.get(key)
+  if (s) return s
+  const cell = Math.ceil(px * 1.3)
+  const c = document.createElement('canvas')
+  c.width = 16 * cell
+  c.height = Math.ceil(SHEET_CHARS.length / 16) * cell
+  const g = c.getContext('2d')!
+  g.font = `${px}px ${KANA}`
+  g.textAlign = 'center'
+  g.fillStyle = color
+  SHEET_CHARS.forEach((ch, i) => g.fillText(ch, (i % 16) * cell + cell / 2, Math.floor(i / 16) * cell + px))
+  sheets.set(key, (s = { c, px, cell }))
+  return s
+}
+const SHEET_AT = new Map(SHEET_CHARS.map((ch, i) => [ch, i]))
+/** Same as fillText(ch, x, y) with textAlign center, alphabetic baseline and a `size` px KANA font, in fillStyle `color`. */
+function glyphAt(g: CanvasRenderingContext2D, color: string, ch: string, x: number, y: number, size: number, dpr: number) {
+  const i = SHEET_AT.get(ch)
+  const px = SHEET_STEPS.find((p) => p >= size * dpr)
+  if (i === undefined || !px) {
+    g.font = `${Math.round(size)}px ${KANA}`
+    g.textAlign = 'center'
+    g.fillStyle = color
+    g.fillText(ch, x, y)
+    return
+  }
+  const s = sheet(color, px)
+  const k = size / px
+  g.drawImage(s.c, (i % 16) * s.cell, Math.floor(i / 16) * s.cell, s.cell, s.cell, x - (s.cell * k) / 2, y - px * k, s.cell * k, s.cell * k)
+}
+const PALE = '#dcffe8'
+const MINT = '#a8ffcc'
+
 // ---------------------------------------------------------------------------------------------
 // Sprites: towers and agents are shapes filled with glyphs.
 // ---------------------------------------------------------------------------------------------
@@ -129,6 +172,20 @@ function makeFace() {
 const SPR_W = 64
 const SPR_H = 160
 /** Walk frames 0-3, frame 4 is the aiming pose. */
+/** The glow around a sprite, drawn once into a padded copy: a shadow blur on every draw is the most expensive thing a canvas does. */
+function withGlow(spr: HTMLCanvasElement, pad: number, blur: number) {
+  const c = document.createElement('canvas')
+  c.width = spr.width + pad * 2
+  c.height = spr.height + pad * 2
+  const g = c.getContext('2d')!
+  g.shadowColor = GREEN
+  g.shadowBlur = blur
+  g.drawImage(spr, pad, pad)
+  return c
+}
+const GLOW_PAD = 16
+const BOSS_PAD = 34
+
 function makeAgent(frame: number) {
   const c = document.createElement('canvas')
   c.width = SPR_W
@@ -386,7 +443,6 @@ interface Hud {
 
 export function Simulation({ onExit }: { onExit?: () => void }) {
   const cityRef = useRef<HTMLCanvasElement>(null)
-  const rainRef = useRef<HTMLCanvasElement>(null)
   const shakeRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   const hudRef = useRef<HTMLDivElement>(null)
@@ -545,17 +601,23 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
   // ------------------------------------------------------------------------------------------
   useEffect(() => {
     const city = cityRef.current
-    const rain = rainRef.current
+    // The rain has its own canvas for its fading trails, but is drawn into the city at the end of every frame:
+    // one canvas on screen instead of two blended by the browser.
+    const rain = document.createElement('canvas')
     // Opaque: the city always covers the whole screen, so the browser never blends it with what is below.
     const g1 = city?.getContext('2d', { alpha: false })
-    const g2 = rain?.getContext('2d')
-    if (!city || !rain || !g1 || !g2) return
+    const g2 = rain.getContext('2d')
+    if (!city || !g1 || !g2) return
 
     const faces = Array.from({ length: 6 }, makeFace)
     const agentSprites = Array.from({ length: 3 }, () => Array.from({ length: 5 }, (_, f) => makeAgent(f)))
+    // Glow baked in once: agents with a soft glow, the guardian's ghost copies with a wide one.
+    const agentGlow = agentSprites.map((row) => row.map((spr) => withGlow(spr, GLOW_PAD, 14)))
+    const bossGlow = agentSprites.map((row) => row.map((spr) => withGlow(spr, BOSS_PAD, 34)))
     const towers = Array.from({ length: 48 }, (_, i) => tower(1 + (i * FAR) / 48, false))
     const clouds = Array.from({ length: 140 }, () => ({ x: rand(-26, 26), y: rand(-4, 10), z: rand(1, FAR), ch: glyph() }))
     const streaks = Array.from({ length: 160 }, () => ({ a: Math.random() * Math.PI * 2, r: Math.random(), v: 0.4 + Math.random() }))
+    const streakBins = Array.from({ length: 11 }, () => [] as typeof streaks)
     const field = Array.from({ length: 170 }, () => ({ x: rand(-16, 22), y: rand(-7, 7), z: rand(-8, 14), ch: glyph() }))
     // Copy of the city for effects that redraw it onto itself. Drawing a canvas onto itself makes the browser
     // copy the whole screen for every single call; copying once into here and drawing from the copy costs one.
@@ -566,9 +628,23 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       sg.drawImage(city, 0, 0)
       return snap
     }
-    let tile = makeTile()
-    let pattern = g1.createPattern(tile, 'repeat')!
+    // The glyph tiles flicker during the dive: a few made up front and cycled, instead of a new one every 120 ms.
+    const patterns = Array.from({ length: 6 }, () => g1.createPattern(makeTile(), 'repeat')!)
+    let pattern = patterns[0]!
     let tileAt = 0
+    // Scan lines: one pattern fill instead of a few hundred thin rectangles.
+    const scan = document.createElement('canvas')
+    scan.width = 1
+    scan.height = 4
+    const scg = scan.getContext('2d')!
+    scg.fillRect(0, 0, 1, 1)
+    scg.globalAlpha = 0.5
+    scg.fillRect(0, 1, 1, 1)
+    const scanPattern = g1.createPattern(scan, 'repeat')!
+    let bgCache: { h: number; fly: boolean; grad: CanvasGradient } | null = null
+    let hudBottom = 60
+    let vignette: HTMLCanvasElement | null = null
+    let shake = ''
     const FS = 16
     let W = 0
     let H = 0
@@ -854,10 +930,13 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       const rot = (x: number, y: number): [number, number] => [W / 2 + (x - W / 2) * rc - (y - H / 2) * rs, H / 2 + (x - W / 2) * rs + (y - H / 2) * rc]
       const ground = cam.ground
 
-      const bg = g1.createLinearGradient(0, 0, 0, H)
-      bg.addColorStop(0, '#000')
-      bg.addColorStop(1, flying > 0.5 ? '#000a04' : '#001407')
-      g1.fillStyle = bg
+      if (!bgCache || bgCache.h !== H || bgCache.fly !== flying > 0.5) {
+        const grad = g1.createLinearGradient(0, 0, 0, H)
+        grad.addColorStop(0, '#000')
+        grad.addColorStop(1, flying > 0.5 ? '#000a04' : '#001407')
+        bgCache = { h: H, fly: flying > 0.5, grad }
+      }
+      g1.fillStyle = bgCache.grad
       // Fast or broken: the last frame smears into the next one.
       g1.globalAlpha = phase === 'play' ? 1 - Math.min(0.55, Math.max(0, speedK - 0.45) + corr * 0.3) : 1
       g1.fillRect(0, 0, W, H)
@@ -898,13 +977,12 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             c.x = rand(-26, 26)
             c.ch = glyph()
           }
-          const a = flying * clamp01(1 - c.z / FAR) * 0.8
           const size = Math.min(60, (0.35 * fl) / c.z)
           if (size < 4) continue
-          g1.font = `${Math.round(size)}px ${KANA}`
-          g1.fillStyle = `rgba(160,255,200,${a})`
-          g1.fillText(c.ch, sx(c.x, c.z), sy(c.y, c.z))
+          g1.globalAlpha = flying * clamp01(1 - c.z / FAR) * 0.8
+          glyphAt(g1, MINT, c.ch, sx(c.x, c.z), sy(c.y, c.z), size, dpr)
         }
+        g1.globalAlpha = 1
       }
 
       for (const t of towers) {
@@ -1023,15 +1101,14 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             g1.fill()
           }
           // Code written on the walls.
+          g1.globalAlpha = wa * fog * 0.55
           for (let j = 0; j < 4; j++) {
             const zz = z + ((hash(id * 13 + j) % 100) / 100) * SEG
             const yy = ceil + 0.4 + ((hash(id * 7 + j) % 100) / 100) * (ROOM_H - 0.8)
             const side = j % 2 ? 1 : -1
             const size = Math.min(60, (0.3 * fl) / zz)
             if (size < 4) continue
-            g1.font = `${Math.round(size)}px ${KANA}`
-            g1.fillStyle = 'rgba(0,255,102,.55)'
-            g1.fillText(GLYPHS[(hash(id * 31 + j) + Math.floor(now / 400)) % GLYPHS.length]!, sx(side * WALL_X * 0.97, zz), sy(yy, zz))
+            glyphAt(g1, GREEN, GLYPHS[(hash(id * 31 + j) + Math.floor(now / 400)) % GLYPHS.length]!, sx(side * WALL_X * 0.97, zz), sy(yy, zz), size, dpr)
           }
         }
         // Room walls with a door you run through.
@@ -1053,12 +1130,20 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
               ] as const) {
                 g1.drawImage(face, sx(x0, z), sy(y0, z), sx(x1, z) - sx(x0, z), sy(y1, z) - sy(y0, z))
               }
+              const dx = sx(-DOOR, z)
+              const dy = sy(doorTop, z)
+              const dw = sx(DOOR, z) - dx
+              const dh = sy(ground, z) - dy
+              // Glow as wide soft strokes under the frame: looks like a blur, costs a line.
+              g1.strokeStyle = 'rgba(0,255,102,.16)'
+              g1.lineWidth = 12
+              g1.strokeRect(dx, dy, dw, dh)
+              g1.strokeStyle = 'rgba(0,255,102,.3)'
+              g1.lineWidth = 6
+              g1.strokeRect(dx, dy, dw, dh)
               g1.strokeStyle = '#b8ffd0'
               g1.lineWidth = 2
-              g1.shadowColor = GREEN
-              g1.shadowBlur = 12
-              g1.strokeRect(sx(-DOOR, z), sy(doorTop, z), sx(DOOR, z) - sx(-DOOR, z), sy(ground, z) - sy(doorTop, z))
-              g1.shadowBlur = 0
+              g1.strokeRect(dx, dy, dw, dh)
               g1.lineWidth = 1
               g1.globalAlpha = 1
             },
@@ -1082,7 +1167,10 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             ;[a.hx, a.hy] = rot(x + w / 2, y)
             a.sh = h
             const pose = a.state === 'aim' ? 4 : a.fly ? 0 : Math.floor(a.walk * 4) % 4
-            const spr = agentSprites[(a.variant + Math.floor(now / 180)) % 3]![pose]!
+            const vi = (a.variant + Math.floor(now / 180)) % 3
+            const spr = agentGlow[vi]![pose]!
+            const k = w / SPR_W
+            const pad = GLOW_PAD * k
             g1.globalAlpha = clamp01(1.25 - a.z / FAR)
             if (a.fly) {
               // Jetpack: two thrusters behind the shoulders, flames of code below.
@@ -1105,30 +1193,26 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
                 g1.fill()
               }
             }
-            g1.shadowColor = GREEN
-            g1.shadowBlur = 14
             if (a.state === 'spawn') {
               // Materialise top-down out of the rain, with a bright scan line.
               const p = clamp01(a.t / 1.1)
-              g1.drawImage(spr, 0, 0, SPR_W, SPR_H * p, x, y, w, h * p)
-              g1.shadowBlur = 0
-              g1.fillStyle = '#dcffe8'
+              g1.drawImage(spr, 0, 0, SPR_W + GLOW_PAD * 2, GLOW_PAD + SPR_H * p, x - pad, y - pad, w + pad * 2, pad + h * p)
+              g1.fillStyle = PALE
               g1.fillRect(x - 4, y + h * p - 1, w + 8, 2)
-              g1.font = `12px ${KANA}`
-              for (let k = 0; k < 6; k++) g1.fillText(glyph(), x + Math.random() * w, y + h * p + Math.random() * h * (1 - p))
+              for (let n = 0; n < 6; n++) glyphAt(g1, PALE, glyph(), x + Math.random() * w, y + h * p + Math.random() * h * (1 - p), 12, dpr)
             } else {
               if (a.boss) {
                 // The guardian never quite holds still: ghost copies tear off to the sides.
-                g1.shadowBlur = 40
+                const ghost = bossGlow[vi]![pose]!
+                const bp = BOSS_PAD * k
                 g1.globalAlpha = 0.35
                 const j = Math.sin(now / 90) * w * 0.12
-                g1.drawImage(spr, x - j - w * 0.06, y, w, h)
-                g1.drawImage(spr, x + j + w * 0.06, y + Math.cos(now / 120) * h * 0.02, w, h)
+                g1.drawImage(ghost, x - j - w * 0.06 - bp, y - bp, w + bp * 2, h + bp * 2)
+                g1.drawImage(ghost, x + j + w * 0.06 - bp, y + Math.cos(now / 120) * h * 0.02 - bp, w + bp * 2, h + bp * 2)
                 g1.globalAlpha = 1
               }
-              g1.drawImage(spr, x, y, w, h)
+              g1.drawImage(spr, x - pad, y - pad, w + pad * 2, h + pad * 2)
             }
-            g1.shadowBlur = 0
             g1.globalAlpha = 1
             if (a.state === 'aim' && a.fireIn < 0.45 && Math.floor(now / 70) % 2) {
               g1.fillStyle = '#ffffff'
@@ -1151,13 +1235,27 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             ;[drn.sx, drn.sy] = rot(px, py)
             drn.sr = r
             // Rotor rings spinning around a ball of code, one burning eye.
-            g1.strokeStyle = '#b8ffd0'
-            g1.shadowColor = GREEN
-            g1.shadowBlur = 18
-            g1.lineWidth = Math.max(1, r / 14)
-            for (const k of [0, 1]) {
+            // Glow as a soft gradient behind the ball and wide faint strokes under the rings: no shadow blur.
+            const halo = g1.createRadialGradient(px, py, r * 0.8, px, py, r + 18)
+            halo.addColorStop(0, 'rgba(0,255,102,.55)')
+            halo.addColorStop(1, 'rgba(0,255,102,0)')
+            g1.fillStyle = halo
+            g1.fillRect(px - r - 18, py - r - 18, (r + 18) * 2, (r + 18) * 2)
+            const lw = Math.max(1, r / 14)
+            for (const [wd, col] of [
+              [lw + 10, 'rgba(0,255,102,.14)'],
+              [lw + 4, 'rgba(0,255,102,.3)'],
+              [lw, '#b8ffd0'],
+            ] as const) {
+              g1.strokeStyle = col
+              g1.lineWidth = wd
               g1.beginPath()
-              g1.ellipse(px, py - r * 0.15, r * 2.1, r * 0.32, Math.sin(now / 300 + k * 2) * 0.25, now / 60 + k * 3, now / 60 + k * 3 + Math.PI * 1.4)
+              for (const k of [0, 1]) {
+                const rot0 = Math.sin(now / 300 + k * 2) * 0.25
+                const a0 = now / 60 + k * 3
+                g1.moveTo(px + Math.cos(rot0) * Math.cos(a0) * r * 2.1 - Math.sin(rot0) * Math.sin(a0) * r * 0.32, py - r * 0.15 + Math.sin(rot0) * Math.cos(a0) * r * 2.1 + Math.cos(rot0) * Math.sin(a0) * r * 0.32)
+                g1.ellipse(px, py - r * 0.15, r * 2.1, r * 0.32, rot0, a0, a0 + Math.PI * 1.4)
+              }
               g1.stroke()
             }
             pattern.setTransform(new DOMMatrix().translateSelf(px, py).scaleSelf(Math.max(0.2, r / 70)))
@@ -1167,13 +1265,18 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             g1.fill()
             g1.stroke()
             const blink = drn.state === 'prompt' ? Math.floor(now / 90) % 2 : 1
+            const ex = px
+            const ey = py + r * 0.1
+            const er = r * 0.28
+            const eye = g1.createRadialGradient(ex, ey, er * 0.9, ex, ey, er + 26)
+            eye.addColorStop(0, 'rgba(255,255,255,.75)')
+            eye.addColorStop(1, 'rgba(255,255,255,0)')
+            g1.fillStyle = eye
+            g1.fillRect(ex - er - 26, ey - er - 26, (er + 26) * 2, (er + 26) * 2)
             g1.fillStyle = blink ? '#ffffff' : '#00ff66'
-            g1.shadowColor = '#ffffff'
-            g1.shadowBlur = 30
             g1.beginPath()
-            g1.arc(px, py + r * 0.1, r * 0.28, 0, Math.PI * 2)
+            g1.arc(ex, ey, er, 0, Math.PI * 2)
             g1.fill()
-            g1.shadowBlur = 0
           },
         })
       }
@@ -1198,13 +1301,15 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
             g1.stroke()
           }
         }
+        const halo = g1.createRadialGradient(px, py, r * 0.9, px, py, r + 14)
+        halo.addColorStop(0, 'rgba(255,255,255,.8)')
+        halo.addColorStop(1, 'rgba(255,255,255,0)')
+        g1.fillStyle = halo
+        g1.fillRect(px - r - 14, py - r - 14, (r + 14) * 2, (r + 14) * 2)
         g1.fillStyle = '#ffffff'
-        g1.shadowColor = '#ffffff'
-        g1.shadowBlur = 16
         g1.beginPath()
         g1.arc(px, py, r, 0, Math.PI * 2)
         g1.fill()
-        g1.shadowBlur = 0
       }
       g1.restore()
 
@@ -1294,15 +1399,15 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       for (let i = 0; i < 8; i++) paintCell(fg, Math.floor(Math.random() * FACE_W), Math.floor(Math.random() * FACE_H))
 
       // Glyph shards of destroyed agents and broken walls.
-      g1.font = `14px ${KANA}`
       for (const b of g.bits) {
         b.x += b.vx * realDt
         b.y += b.vy * realDt
         b.vy += 500 * realDt
         b.life -= realDt
-        g1.fillStyle = `rgba(180,255,210,${clamp01(b.life)})`
-        g1.fillText(b.ch, b.x, b.y)
+        g1.globalAlpha = clamp01(b.life)
+        glyphAt(g1, MINT, b.ch, b.x + 7, b.y, 14, dpr)
       }
+      g1.globalAlpha = 1
       g.bits = g.bits.filter((b) => b.life > 0)
 
       // Drone: arrows to press, a timer ring, and the laser when you miss.
@@ -1322,9 +1427,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
           const gap = size * 1.25
           const x0 = clamp(drn.sx - ((drn.seq.length - 1) * gap) / 2, size, W - size - (drn.seq.length - 1) * gap)
           // Never over the HUD top left (on phones it spans the width): the row starts below it.
-          const hudBox = hudRef.current?.getBoundingClientRect()
-          const top = hudBox ? hudBox.bottom - (frameRef.current?.getBoundingClientRect().top ?? 0) : 60
-          const y0 = clamp(drn.sy - drn.sr * 2.4 - size, top + size * 0.6 + 8, H - 140)
+          const y0 = clamp(drn.sy - drn.sr * 2.4 - size, hudBottom + size * 0.6 + 8, H - 140)
           drn.seq.forEach((k, i) => {
             const x = x0 + i * gap
             const cur = i === drn.idx
@@ -1402,27 +1505,47 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       const m = Math.min(W, H)
       const maxR = Math.hypot(W, H) / 2
       g1.lineCap = 'round'
+      g1.lineWidth = 1 + speedK
+      // One path per brightness step (11 steps, finer than the eye can tell apart) instead of one per streak.
+      for (const b of streakBins) b.length = 0
       for (const s of streaks) {
         s.r += s.v * (0.35 + I * 2) * realDt * slow
         if (s.r > 1) {
           s.r = Math.random() * 0.1
           s.a = Math.random() * Math.PI * 2
         }
-        const r0 = s.r * maxR
-        const len = (0.02 + I * 0.25) * m * (s.r + 0.15)
-        g1.strokeStyle = `rgba(150,255,190,${Math.min(0.8, I * (s.r + 0.1) * 0.7)})`
-        g1.lineWidth = 1 + speedK
-        g1.beginPath()
-        g1.moveTo(scx + Math.cos(s.a) * r0, scy + Math.sin(s.a) * r0)
-        g1.lineTo(scx + Math.cos(s.a) * (r0 + len), scy + Math.sin(s.a) * (r0 + len))
-        g1.stroke()
+        const alpha = Math.min(0.8, I * (s.r + 0.1) * 0.7)
+        if (alpha > 0.004) streakBins[Math.round(alpha * 12.5)]!.push(s)
       }
+      streakBins.forEach((bin, n) => {
+        if (!bin.length) return
+        g1.strokeStyle = `rgba(150,255,190,${n / 12.5})`
+        g1.beginPath()
+        for (const s of bin) {
+          const r0 = s.r * maxR
+          const len = (0.02 + I * 0.25) * m * (s.r + 0.15)
+          g1.moveTo(scx + Math.cos(s.a) * r0, scy + Math.sin(s.a) * r0)
+          g1.lineTo(scx + Math.cos(s.a) * (r0 + len), scy + Math.sin(s.a) * (r0 + len))
+        }
+        g1.stroke()
+      })
       if (speedK > 0.3) {
-        const vg = g1.createRadialGradient(W / 2, H / 2, m * 0.3, W / 2, H / 2, maxR)
-        vg.addColorStop(0, 'rgba(0,255,102,0)')
-        vg.addColorStop(1, `rgba(0,255,102,${(speedK - 0.3) * 0.3})`)
-        g1.fillStyle = vg
-        g1.fillRect(0, 0, W, H)
+        // Drawn once per screen size at full strength, then faded: a full-screen gradient every frame is costly.
+        if (!vignette || vignette.width !== city.width || vignette.height !== city.height) {
+          vignette = document.createElement('canvas')
+          vignette.width = city.width
+          vignette.height = city.height
+          const vgc = vignette.getContext('2d')!
+          vgc.scale(dpr, dpr)
+          const vg = vgc.createRadialGradient(W / 2, H / 2, m * 0.3, W / 2, H / 2, maxR)
+          vg.addColorStop(0, 'rgba(0,255,102,0)')
+          vg.addColorStop(1, 'rgba(0,255,102,1)')
+          vgc.fillStyle = vg
+          vgc.fillRect(0, 0, W, H)
+        }
+        g1.globalAlpha = (speedK - 0.3) * 0.3
+        g1.drawImage(vignette, 0, 0, W, H)
+        g1.globalAlpha = 1
       }
 
       // ---- Letter dive between zones: into a letter, inside it a whole row, one letter missing ----
@@ -1431,8 +1554,7 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         const t = now - d.t0
         if (now - tileAt > 120) {
           tileAt = now
-          tile = makeTile()
-          pattern = g1.createPattern(tile, 'repeat')!
+          pattern = patterns[(patterns.indexOf(pattern) + 1 + Math.floor(Math.random() * (patterns.length - 1))) % patterns.length]!
         }
         const ease = (p: number) => p * p * (3 - 2 * p)
         const first = d.word[0]!.toUpperCase()
@@ -1449,10 +1571,13 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
           g1.globalAlpha = alpha
           g1.fillStyle = pattern
           g1.fillText(ch, 0, 0)
-          g1.lineWidth = Math.max(1, s / 90)
-          g1.strokeStyle = '#dcffe8'
-          g1.shadowColor = GREEN
-          g1.shadowBlur = Math.min(40, s / 8)
+          // Glowing edge: a wide faint green stroke under the sharp one, instead of a shadow blur over a giant glyph.
+          const lw = Math.max(1, s / 90)
+          g1.lineWidth = lw + Math.min(40, s / 8)
+          g1.strokeStyle = 'rgba(0,255,102,.22)'
+          g1.strokeText(ch, 0, 0)
+          g1.lineWidth = lw
+          g1.strokeStyle = PALE
           g1.strokeText(ch, 0, 0)
           g1.restore()
         }
@@ -1515,9 +1640,9 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
               draw: () => {
                 const s = (0.35 * F) / p.z
                 if (s < 4) return
-                g1.font = `${Math.round(Math.min(200, s))}px ${KANA}`
-                g1.fillStyle = `rgba(0,255,102,${clamp01(1 - p.z / 30) * 0.7})`
-                g1.fillText(f.ch, W / 2 + (p.x * F) / p.z, H / 2 + (p.y * F) / p.z)
+                g1.globalAlpha = clamp01(1 - p.z / 30) * 0.7
+                glyphAt(g1, GREEN, f.ch, W / 2 + (p.x * F) / p.z, H / 2 + (p.y * F) / p.z, Math.min(200, s), dpr)
+                g1.globalAlpha = 1
               },
             })
           }
@@ -1624,13 +1749,16 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
           g1.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,.85)' : `rgba(0,255,102,${0.15 + level * 0.3})`
           g1.fillRect(Math.random() * W, Math.random() * H, rand(20, 40 + level * 220), rand(4, 10 + level * 60))
         }
-        g1.font = `${Math.round(rand(14, 40))}px ${KANA}`
-        g1.fillStyle = 'rgba(220,255,230,.8)'
-        for (let i = 0; i < Math.floor(level * 20); i++) g1.fillText(glyph(), Math.random() * W, Math.random() * H)
+        const gs = Math.round(rand(14, 40))
+        g1.globalAlpha = 0.8
+        for (let i = 0; i < Math.floor(level * 20); i++) glyphAt(g1, PALE, glyph(), Math.random() * W, Math.random() * H, gs, dpr)
+        g1.globalAlpha = 1
       }
       if (level > 0.1) {
-        g1.fillStyle = `rgba(0,0,0,${0.12 * Math.min(1, level)})`
-        for (let y = 0; y < H; y += 4) g1.fillRect(0, y, W, 1.5)
+        g1.globalAlpha = 0.12 * Math.min(1, level)
+        g1.fillStyle = scanPattern
+        g1.fillRect(0, 0, W, H)
+        g1.globalAlpha = 1
       }
       if (g.hitFlash > 0) {
         g1.fillStyle = `rgba(255,255,255,${g.hitFlash * 0.35})`
@@ -1642,8 +1770,6 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       g2.fillStyle = 'rgba(0,0,0,.06)'
       g2.fillRect(0, 0, W, H)
       g2.globalCompositeOperation = 'source-over'
-      g2.font = `${FS}px ${KANA}`
-      g2.textAlign = 'center'
       g2.globalAlpha = phase === 'play' ? 0.3 : 0.9
       cols.forEach((c, i) => {
         c.acc += c.v * (1 + level + speedK) * realDt * (g.dodge ? 0.18 : 1)
@@ -1651,23 +1777,30 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
         while (c.acc >= 1) {
           c.acc -= 1
           const x = i * FS + FS / 2
-          g2.fillStyle = GREEN
-          g2.fillText(c.prev, x, c.y * FS)
+          glyphAt(g2, GREEN, c.prev, x, c.y * FS, FS, dpr)
           c.y += 1
           c.prev = glyph()
-          g2.fillStyle = '#dcffe8'
-          g2.fillText(c.prev, x, (c.y + 1) * FS)
+          glyphAt(g2, PALE, c.prev, x, (c.y + 1) * FS, FS, dpr)
           if (c.y * FS > H && Math.random() > 0.96) c.y = -Math.floor(Math.random() * 20)
         }
       })
       g2.globalAlpha = 1
-      rain.style.transform = `rotate(${roll}rad) scale(${1.05 + Math.abs(rs) * (Math.max(W, H) / Math.min(W, H) - 0.05)})`
+      // Into the city, turned with the camera (it falls upwards when the world is upside down), screen-blended.
+      g1.save()
+      g1.translate(W / 2, H / 2)
+      g1.rotate(roll)
+      const rsc = 1.05 + Math.abs(rs) * (Math.max(W, H) / Math.min(W, H) - 0.05)
+      g1.scale(rsc, rsc)
+      g1.globalCompositeOperation = 'screen'
+      g1.drawImage(rain, -W / 2, -H / 2, W, H)
+      g1.restore()
 
       // Whole screen: turns red with corruption, shakes on hits.
       const root = shakeRef.current
       if (root) {
         const s = corr * 10 + g.hitFlash * 18 + storm * 14 + punch * 10
-        root.style.transform = s > 0.5 ? `translate(${(Math.random() - 0.5) * s}px, ${(Math.random() - 0.5) * s}px)` : ''
+        const t = s > 0.5 ? `translate(${(Math.random() - 0.5) * s}px, ${(Math.random() - 0.5) * s}px)` : ''
+        if (t !== shake) root.style.transform = shake = t
         // Rounded, so the full-screen filter is only rebuilt when it visibly changes, not every frame.
         const f =
           corr > 0.01 || storm
@@ -1689,6 +1822,9 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       // ---- HUD, ~7 times a second ----
       if (now - hudAt > 140) {
         hudAt = now
+        // Measured here, a few times a second, not every frame: reading layout every frame stalls the browser.
+        const hudBox = hudRef.current?.getBoundingClientRect()
+        hudBottom = hudBox ? hudBox.bottom - (frameRef.current?.getBoundingClientRect().top ?? 0) : 60
         g.keyTimes = g.keyTimes.filter((k) => now - k < 6000)
         g.liveWpm = wpm(g.keyTimes.length, 6000)
         if (g.dodgeResult && now - g.dodgeResult.at > 1200) g.dodgeResult = null
@@ -1940,7 +2076,6 @@ export function Simulation({ onExit }: { onExit?: () => void }) {
       style={{ fontFamily: MONO }}>
       <div ref={shakeRef} className="absolute inset-0">
         <canvas ref={cityRef} className="absolute inset-0 h-full w-full" />
-        <canvas ref={rainRef} className="absolute inset-0 h-full w-full mix-blend-screen" />
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(0,0,0,.8))]" />
 
         <input
